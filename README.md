@@ -58,7 +58,7 @@ DeepSeek Harness（DSH）只提供「归档」：它把会话 id 藏进 `~/.dsh/
 
 一个会话被删除时，插件按固定顺序处理，任何一步失败都会留下可解释的状态：
 
-1. 有活动在跑就先发出 `workspace/session-stop`，停掉 turn / job / 定时任务 / 子 Agent；
+1. 有活动在跑就先派发并等待 `workspace/session-stop`，停掉 turn / job / 定时任务 / 子 Agent；
 2. 会话目录移入回收站（或彻底删除）；
 3. 删除投影缓存 `storages/session_projcache/sessions/<id>.json`（派生数据，可重建）；
 4. 从所属 workspace 的成员列表里摘掉；
@@ -88,7 +88,7 @@ dsh plugin --profile web add dsh-archive-desk
 
 插件已收录在 [dsh-plugin.org 插件市场](https://dsh-plugin.org/plugins/lumidesk/dsh-archive-desk)，条目里的安装命令与上面一致。
 
-依赖 DSH 的 `workspaceRegistry` 与 `workspace/session-activity` 接口；宿主缺少这些接口时，破坏性操作会返回 `archive/unsupported`。
+本版本面向 DSH `^0.3.0-rc.3`（写入了 `engines.dsh`，安装与激活时由 DSH 校验）；DSH 0.2.2-rc.2 起已移除本插件原先使用的 HTTP 准入 API，因此不再兼容旧宿主。插件依赖 DSH 的 `workspaceRegistry` 与 `workspace/session-activity` 接口；宿主缺少这些接口时，破坏性操作会返回 `archive/unsupported`。
 
 ## 使用
 
@@ -137,18 +137,18 @@ dsh plugin --profile web add dsh-archive-desk
 
 ## 技术栈
 
-| 层          | 选择                                                          | 为什么                                                                         |
-| ----------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| 语言        | TypeScript（`strict`，ESM）                                   | 插件要碰会话日志、注册表与文件系统，类型是最便宜的护栏                         |
-| Host 构建   | `tsc` → `dist/index.js`                                       | 不需要打包器；Node 直接加载 ESM                                                |
-| Client 构建 | `esbuild` → `dist/client.js`（minify）                        | 浏览器半必须是单个 `__ModuleLoader__` 工厂文件                                 |
-| Client UI   | `@deepseek-ai/dsh-client-ui-primitives`（external）           | 复用宿主的 Modal/Toast/Button/Tabs，自动跟随主题；不打包第二份组件             |
-| 传输        | 自注册 HTTP 前缀路由 + `connection.requestRejection`          | 宿主的 `connection.rpc.handle` 在组合 profile 里不可用（见 docs/设计.md §4.2） |
-| 状态        | `ctx.workspaceRegistry` 的公开 API                            | 直接改 `workspace.json` 会被宿主内存状态覆盖                                   |
-| 活动判定    | `workspace/session-activity` 瀑布                             | 与 DSH 自己的归档准入一致，不会把「已加载」当成「运行中」                      |
-| 存储        | 文件系统（回收站两阶段写入 + 摘要缓存）                       | 会话本身就是目录，移动目录比复制快且原子                                       |
-| 测试        | `node:test`（零依赖）+ 宿主自己的 `assertSupportedJsonSchema` | 测试直接跑 TS，工具 schema 用宿主同一个校验函数把关                            |
-| 质量        | Prettier + ESLint + Commitlint + Husky/lint-staged            | 提交前自动格式化、检查、校验提交信息                                           |
+| 层          | 选择                                                          | 为什么                                                                                                    |
+| ----------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 语言        | TypeScript（`strict`，ESM）                                   | 插件要碰会话日志、注册表与文件系统，类型是最便宜的护栏                                                    |
+| Host 构建   | `tsc` → `dist/index.js`                                       | 不需要打包器；Node 直接加载 ESM                                                                           |
+| Client 构建 | `esbuild` → `dist/client.js`（minify）                        | 浏览器半必须是单个 `__ModuleLoader__` 工厂文件                                                            |
+| Client UI   | `@deepseek-ai/dsh-client-ui-primitives`（external）+ React 19 | 复用宿主的 Modal/Toast/Button/Tabs，自动跟随主题；不打包第二份 React 或组件                               |
+| 传输        | 自注册 HTTP 前缀路由 + WebServer `auth: 'required'`           | 准入由 WebServer 统一执行；宿主的 `connection.rpc.handle` 在组合 profile 里不可用（见 docs/设计.md §4.2） |
+| 状态        | `ctx.workspaceRegistry` 的公开 API                            | 直接改 `workspace.json` 会被宿主内存状态覆盖                                                              |
+| 活动判定    | `workspace/session-activity` 瀑布                             | 与 DSH 自己的归档准入一致，不会把「已加载」当成「运行中」                                                 |
+| 存储        | 文件系统（回收站两阶段写入 + 摘要缓存）                       | 会话本身就是目录，移动目录比复制快且原子                                                                  |
+| 测试        | `node:test`（零依赖）+ 宿主自己的 `assertSupportedJsonSchema` | 测试直接跑 TS，工具 schema 用宿主同一个校验函数把关                                                       |
+| 质量        | Prettier + ESLint + Commitlint + Husky/lint-staged            | 提交前自动格式化、检查、校验提交信息                                                                      |
 
 ## 工程结构
 

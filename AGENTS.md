@@ -77,8 +77,8 @@ docs/设计.md             设计与取舍的唯一出处
 7. **「运行中」只认 `workspace/session-activity`。** 它聚合 turn、job、定时任务和子 Agent，是宿主
    唯一能证明「有活在跑」的信号。`ctx.sessions.get(id)` 只表示会话加载进了宿主进程内存——那是
    进程级注册表，看过的会话会一直留着，归档也不卸载，所以它既不代表用户还开着，也不代表在运行，
-   **不得**用它判断运行中或阻止删除。删一个加载在内存里的会话时，先 emit
-   `workspace/session-stop` 停掉残留活动（设计稿 §6.2 第 0 步）。
+   **不得**用它判断运行中或阻止删除。删一个加载在内存里的会话时，先 `await ctx.parallel`
+   派发 `workspace/session-stop` 停掉残留活动（设计稿 §6.2 第 0 步）。
 8. **不做插件配置。** 不引 `settings.json`、`getSettings/setSettings`、`cordis.patch.yml`
    的 `config`。安全边界用常量固定；每页条数/排序只是页面可见控件，不持久化。
 9. **UI primitives 保持 external。** `@deepseek-ai/dsh-client-ui-primitives` 从页面模块表取，
@@ -142,8 +142,9 @@ parameters: {
 ### 6.2 用 `ctx.inject`，不要写静态 `inject`
 
 Cordis 会把静态 `export const inject = { optional: [...] }` 的键当成服务名，插件会静默不激活。
-需要延迟获取服务时用 `ctx.inject(['webServer', 'connection'], (ctx) => ...)`，并且把用到的服务
-一次列全——`webServer` 注册的路由在请求时还需要 `connection` 做鉴权。
+需要延迟获取服务时用 `ctx.inject(['webServer'], (ctx) => ...)`，并且把用到的服务一次列全。
+路由显式声明 `auth: 'required'`，由 WebServer 在进入 handler 前完成鉴权；DSH 0.2.2-rc.2 已移除
+`connection.requestRejection`，不要再注入 `connection` 或自行调用旧鉴权方法。
 
 ### 6.3 `sessionQuery` 的公开方法是 `readSession`
 
@@ -160,10 +161,11 @@ const { session, events } = await ctx.sessionQuery.readSession(id) // header 在
 
 ### 6.5 UI primitives 只有本地类型声明
 
-`@deepseek-ai/dsh-client-ui-primitives` 是页面自带的平台 seed 模块，没有给第三方插件用的
+`@deepseek-ai/dsh-client-ui-primitives` 是页面自带的平台模块，没有给第三方插件用的
 npm 类型包。`src/client/primitives.d.ts` 只声明实际用到的组件；新增组件时同步补声明，
 不要退化成 `any`。它必须同时出现在 `scripts/build-client.mjs` 的 `external` 和
-`package.json` 的 `dsh.client.external` 里。
+`package.json` 的 `dsh.client.external` 里。DSH 0.3 的 Client 运行在 React 19 上；开发类型与
+`react` / `react-dom` 依赖保持 `^19.3.1` / `~19.3`，构建时继续把 React 保持 external。
 
 ### 6.6 状态语义
 

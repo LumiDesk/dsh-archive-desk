@@ -215,7 +215,7 @@ export interface ArchiveDeskDeps {
    * (`workspace/session-stop`): cancel the turn without keeping its inbox, kill
    * its jobs, drop its schedules and cancel its subagents.
    */
-  stopActivity?: (sessionId: string) => void
+  stopActivity?: (sessionId: string) => void | Promise<void>
   /** Broadcast that a session left the live registry (sidebar row removal). */
   emitRemoved?: (sessionId: string) => void
   /** Injectable clock for deterministic trash ids in tests. */
@@ -860,7 +860,7 @@ export class ArchiveDeskService {
    */
   private async assertIdle(id: string): Promise<void> {
     if (!(await this.activityOf(id))) return
-    this.deps.stopActivity?.(id)
+    await this.deps.stopActivity?.(id)
     const wait =
       this.deps.wait ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)))
     const deadline = Date.now() + (this.deps.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS)

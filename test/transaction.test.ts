@@ -55,7 +55,9 @@ async function fixture(
     /** Whether the activity waterfall reports work; a function can flip it. */
     active?: boolean | (() => boolean)
     /** Runs when the service asks the Host to stop activity. */
-    onStop?: () => void
+    onStop?: () => void | Promise<void>
+    /** Override the settle delay between activity polls. */
+    wait?: (ms: number) => Promise<void>
     failArchive?: boolean
     settleTimeoutMs?: number
   } = {},
@@ -106,11 +108,11 @@ async function fixture(
     },
     isActive: async () =>
       typeof options.active === 'function' ? options.active() : options.active === true,
-    stopActivity: (id) => {
+    stopActivity: async (id) => {
       stopped.push(id)
-      options.onStop?.()
+      await options.onStop?.()
     },
-    wait: async () => undefined,
+    wait: options.wait ?? (async () => undefined),
     ...(options.settleTimeoutMs === undefined ? {} : { settleTimeoutMs: options.settleTimeoutMs }),
     emitRemoved: (id) => removed.push(id),
     now: () => NOW,
@@ -171,6 +173,39 @@ test('delete stops in-flight work, then removes the session', async (t) => {
   assert.deepEqual(result.skipped, [])
   assert.deepEqual(stopped, [PRESENT])
   assert.equal(await exists(sessionDir), false)
+})
+
+test('delete awaits an asynchronous stop request before polling for settled activity', async (t) => {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let active = true
+  let waits = 0
+  const { home, stopped, service } = await fixture({
+    active: () => active,
+    onStop: async () => {
+      await gate
+      active = false
+    },
+    wait: async () => {
+      waits += 1
+    },
+  })
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  const pending = service.delete({ ids: [PRESENT] })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.deepEqual(stopped, [PRESENT])
+  // The previous `emit()` call fired async listeners without waiting. It
+  // started polling (and incrementing `waits`) before the stop had settled.
+  assert.equal(waits, 0)
+
+  release()
+  const result = await pending
+  assert.deepEqual(result.deleted, [PRESENT])
+  assert.equal(waits, 1)
 })
 
 test('delete skips a session whose activity never settles', async (t) => {

@@ -10,8 +10,9 @@
  * `connection.rpc.handle()`. That helper registers through the Connection
  * service's own context, which cannot read `webServer` in a composed profile
  * (observed: `cannot get property "webServer" without inject`), so it fails on
- * the first call. A plain route plus `connection.requestRejection()` is the
- * same authorization path the shipped host plugins use.
+ * the first call. The route declares `auth: 'required'`; WebServer now owns
+ * HTTP admission, and `connection.requestRejection()` was removed in DSH
+ * 0.2.2-rc.2.
  *
  * @see docs/设计.md §4.2 (transport), §6 (delete transaction), §10 (compat)
  */
@@ -52,21 +53,18 @@ export type Capabilities = Record<ProbedService, boolean>
 const MAX_BODY_BYTES = 64 * 1024
 
 /**
- * The subset of the two Host services this plugin uses. Declared locally until
- * the service layer needs the upstream package types; importing every
- * `@deepseek-ai/dsh-*` package only to type two methods is not worth the
- * dependency weight for a scaffold.
+ * The subset of the Host services this plugin uses. Declared locally until the
+ * service layer needs the upstream package types; importing every
+ * `@deepseek-ai/dsh-*` package only to type a few methods is not worth the
+ * dependency weight.
  */
 interface WebServerLike {
   register(route: {
     kind: 'prefix'
     path: string
+    auth: 'required'
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
-}
-
-interface ConnectionLike {
-  requestRejection(request: IncomingMessage): number | undefined
 }
 
 export interface StatusPayload {
@@ -200,9 +198,12 @@ async function sessionActivity(ctx: Context, id: string): Promise<boolean> {
  * subagent runtime cancels its descendants. Emitted before a delete so nothing
  * can wake the session and write its log back after the directory is gone.
  */
-function stopSessionActivity(ctx: Context, id: string): void {
+async function stopSessionActivity(ctx: Context, id: string): Promise<void> {
   try {
-    ;(ctx as unknown as { emit(event: string, payload: unknown): void }).emit(
+    // This event is declared `parallel`: await every provider's stop request
+    // before polling activity. `emit()` would fire async listeners but not wait
+    // for them, so a slow cancellation could race the first idle poll.
+    await (ctx as unknown as { parallel(event: string, payload: unknown): Promise<void> }).parallel(
       'workspace/session-stop',
       { sessionId: id },
     )
@@ -304,23 +305,22 @@ export function apply(ctx: Context): void {
   // request service from being built before its Host dependencies exist.
   void buildService(ctx).recoverTrash()
 
-  // Both services are injected: the route needs the server, the handler needs
-  // the trust check, and `webServer` alone can activate while `connection` is
-  // still booting. Waiting for both removes that ordering window.
-  ctx.inject(['webServer', 'connection'], (webCtx) => {
+  // WebServer owns route admission now: `auth: 'required'` rejects requests
+  // before this handler runs unless the configured authentication provider
+  // admitted them. Do not inject `connection` here; it no longer exposes
+  // `requestRejection`, and requiring it would block the route on an unrelated
+  // service.
+  ctx.inject(['webServer'], (webCtx) => {
     boot('injected')
 
     let webServer: WebServerLike
-    let connection: ConnectionLike
     try {
       // The injected context resolves services as properties; the local
       // interface keeps that contract without the upstream service types.
       const deps = webCtx as unknown as {
         webServer: WebServerLike
-        connection: ConnectionLike
       }
       webServer = deps.webServer
-      connection = deps.connection
     } catch (error) {
       boot('bind-error', error instanceof Error ? error.message : String(error))
       return
@@ -330,13 +330,8 @@ export function apply(ctx: Context): void {
       const dispose = webServer.register({
         kind: 'prefix',
         path: ROUTE_PATH,
+        auth: 'required',
         handler: async (req, res) => {
-          const rejection = connection.requestRejection(req)
-          if (rejection !== undefined) {
-            res.statusCode = rejection
-            res.end()
-            return
-          }
           if (req.method !== 'POST') {
             res.setHeader('allow', 'POST')
             res.statusCode = 405

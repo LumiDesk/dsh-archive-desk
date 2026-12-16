@@ -1,11 +1,11 @@
 /**
  * The subset of DSH's page-level UI primitives this plugin uses.
  *
- * The module is a platform seed: the page module table already carries it, and
- * the Host's client-modules graph treats it as a static dependency. It has no
- * installable type package for third-party plugins, so this local declaration
- * is the contract. Keep it in sync with the components actually used in
- * `src/client`.
+ * The module is provided by the page's module table (an `immediately` dynamic
+ * Client package in DSH 0.3; the browser keeps resolving the package-root
+ * specifier). It has no installable type package for third-party plugins, so
+ * this local declaration is the contract. Keep it in sync with the components
+ * actually used in `src/client` and with DSH's React 19 client runtime.
  */
 declare module '@deepseek-ai/dsh-client-ui-primitives' {
   import type { ButtonHTMLAttributes, ComponentType, InputHTMLAttributes, ReactNode } from 'react'
