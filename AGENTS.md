@@ -13,6 +13,8 @@ DSH UI primitives 构建，回收站支持分页/批量/损坏条目，并支持
 
 设计与取舍**只有一个出处**：[docs/设计.md](docs/设计.md)。改行为之前先改它。
 
+当前目标宿主是 DSH 0.3.x（`package.json` 的 `engines.dsh: ^0.3.0-rc.3`）；Client 运行在 React 19.3 上。
+
 ## 2. 技术与命令
 
 | 项     | 说明                                                                                                                     |
@@ -102,6 +104,8 @@ docs/设计.md             设计与取舍的唯一出处
    ```powershell
    dsh plugin --profile desktop add <仓库绝对路径>
    ```
+   安装后核对 profile 下 `node_modules/dsh-archive-desk/package.json` 的 `version`：旧锁文件可能让不带版本的
+   `add` 仍装到 1.0.1（在 DSH 0.3 上会报 `archive/internal`），必要时显式写 `dsh-archive-desk@<版本>`。
 4. **重启 DSH** 加载 Host 侧改动；纯 Client 改动通常刷新页面即可。
 5. **用户验收**。通过后由用户自己执行 `pnpm release ...` 发布；Agent 不代为发布。
 6. **发布后切回 npm 版**：先移除 link 开发版，再安装

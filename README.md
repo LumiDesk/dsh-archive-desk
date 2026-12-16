@@ -88,7 +88,24 @@ dsh plugin --profile web add dsh-archive-desk
 
 插件已收录在 [dsh-plugin.org 插件市场](https://dsh-plugin.org/plugins/lumidesk/dsh-archive-desk)，条目里的安装命令与上面一致。
 
-本版本面向 DSH `^0.3.0-rc.3`（写入了 `engines.dsh`，安装与激活时由 DSH 校验）；DSH 0.2.2-rc.2 起已移除本插件原先使用的 HTTP 准入 API，因此不再兼容旧宿主。插件依赖 DSH 的 `workspaceRegistry` 与 `workspace/session-activity` 接口；宿主缺少这些接口时，破坏性操作会返回 `archive/unsupported`。
+1.1.0 起面向 DSH `^0.3.0-rc.3`（写入了 `engines.dsh`，安装与激活时由 DSH 校验）；DSH 0.2.2-rc.2 起已移除本插件原先使用的 HTTP 准入 API，因此不再兼容旧宿主。插件依赖 DSH 的 `workspaceRegistry` 与 `workspace/session-activity` 接口；宿主缺少这些接口时，破坏性操作会返回 `archive/unsupported`。
+
+### 从 1.0.x 升级
+
+1.0.x 在 DSH 0.3 上打开面板会报 `archive/internal`。如果 profile 的依赖声明或锁文件仍指向 1.0.1，不带版本的
+`add` 可能继续解析到旧版；请显式指定版本（桌面端）：
+
+```powershell
+dsh plugin --profile desktop add dsh-archive-desk@1.1.0
+```
+
+安装后确认 profile 里实际安装的版本是 `1.1.0`，再**完全退出并重启 DSH**：
+
+```powershell
+(Get-Content "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-archive-desk\package.json" -Raw | ConvertFrom-Json).version
+```
+
+web profile 把命令里的 `desktop` 换成 `web`。
 
 ## 使用
 
@@ -199,6 +216,14 @@ pnpm release minor --dry-run
 > 里完成授权；在 CI 或非交互 shell 里会得到 `EOTP`。脚本遇到这种情况会保留版本提交与 tag，并提示你
 > 手动完成 `npm publish` 后再推送。
 
+若手动 `npm publish` 成功，别忘了补上版本脚本后续的两步：
+
+```powershell
+git push origin HEAD
+git push origin vX.Y.Z
+gh release create vX.Y.Z --generate-notes --title vX.Y.Z
+```
+
 可选参数：`--dry-run`、`--no-checks`、`--no-publish`、`--no-push`、`--no-release`、`--allow-dirty`。
 
 ## 排查
@@ -206,6 +231,13 @@ pnpm release minor --dry-run
 面板不出现时先看 `~/.dsh/archive-desk/last-boot.json`：它按顺序记录 `apply-start` →
 `injected` → `registered` → `tool-registered`，以及每一步可见的 Host 服务；失败会留下
 `bind-error` / `tool-error` 和错误文本。
+
+### 面板提示「加载失败：内部错误」
+
+DSH 0.3 需要实际安装 1.1.0 或更高版本；1.0.x 会在每个 `/archive-desk/*` 请求上触发
+`archive/internal`。按上文「从 1.0.x 升级」核对 profile 中
+`node_modules/dsh-archive-desk/package.json` 的 `version` 并重启 DSH。
+`last-boot.json` 里的 `registered` / `tool-registered` 只能说明 Host 已激活，不能代替版本确认。
 
 如果点击删除后提示「会话正在运行」，说明宿主仍报告该会话有 turn / job / 定时任务 / 子 Agent；
 等它结束再删即可，或者稍后重试——插件会先尝试停止这些工作。
