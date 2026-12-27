@@ -8,6 +8,7 @@ import { ArchiveDeskService, type WorkspaceRegistryLike } from '../src/host/serv
 
 const PRESENT = 'session-33333333-3333-4333-8333-333333333333'
 const ABSENT = 'session-44444444-4444-4444-8444-444444444444'
+const DESCENDANT = 'session-77777777-7777-4777-8777-777777777777'
 const TITLED = '归档清理'
 const NOW = new Date('2026-10-20T05:30:00.000Z')
 
@@ -34,6 +35,7 @@ function makeRegistry(
   archived: string[],
   workspaces: FakeWorkspace[],
   failArchive = false,
+  nativeDelete?: (sessionId: string) => Promise<readonly string[]>,
 ): WorkspaceRegistryLike {
   const set = new Set(archived)
   const directories = new Map(
@@ -51,6 +53,16 @@ function makeRegistry(
       },
     },
     list: () => workspaces,
+    async deleteSession(sessionId) {
+      const deletedIds = nativeDelete === undefined ? [sessionId] : await nativeDelete(sessionId)
+      for (const deletedId of deletedIds) {
+        set.delete(deletedId)
+        for (const workspace of workspaces) {
+          workspace.sessionIds = workspace.sessionIds.filter((candidate) => candidate !== deletedId)
+        }
+      }
+      return deletedIds
+    },
     async unarchiveSession(sessionId) {
       set.delete(sessionId)
     },
@@ -73,6 +85,10 @@ async function fixture(
     settleTimeoutMs?: number
     /** Put another workspace with the same main directory before the target one. */
     leadingWorkspace?: boolean
+    /** Make the official deleteSession call reject with this error. */
+    nativeDeleteError?: Error
+    /** Additional session ids the official call reports as deleted together with the root. */
+    nativeDeleteIds?: readonly string[]
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), 'archive-desk-tx-'))
@@ -115,7 +131,21 @@ async function fixture(
     })
   }
 
-  const registry = makeRegistry([PRESENT, ABSENT], workspaces, options.failArchive === true)
+  const nativeDeleteCalls: string[] = []
+  const registry = makeRegistry(
+    [PRESENT, ABSENT],
+    workspaces,
+    options.failArchive === true,
+    async (sessionId) => {
+      nativeDeleteCalls.push(sessionId)
+      if (options.nativeDeleteError !== undefined) throw options.nativeDeleteError
+      const deletedIds = options.nativeDeleteIds ?? [sessionId]
+      for (const deletedId of deletedIds) {
+        await rm(join(home, 'sessions', '--proj--', deletedId), { recursive: true, force: true })
+      }
+      return deletedIds
+    },
+  )
   const removed: string[] = []
   const stopped: string[] = []
   const service = new ArchiveDeskService({
@@ -149,7 +179,7 @@ async function fixture(
     now: () => NOW,
   })
 
-  return { home, sessionDir, workspace, registry, removed, stopped, service }
+  return { home, sessionDir, workspace, registry, removed, stopped, nativeDeleteCalls, service }
 }
 
 test('trash delete moves the session, drops every reference and announces it', async (t) => {
@@ -177,15 +207,81 @@ test('trash delete moves the session, drops every reference and announces it', a
   assert.equal(entries.items[0]?.originalPath, sessionDir)
 })
 
-test('purge delete removes the directory without a bin entry', async (t) => {
-  const { home, sessionDir, service } = await fixture()
+test('purge delegates permanent deletion to the registry without a bin entry', async (t) => {
+  const { home, sessionDir, nativeDeleteCalls, service } = await fixture()
   t.after(() => rm(home, { recursive: true, force: true }))
 
   const result = await service.delete({ ids: [PRESENT], mode: 'purge' })
 
   assert.deepEqual(result.deleted, [PRESENT])
+  assert.deepEqual(result.skipped, [])
+  assert.deepEqual(result.partial, [])
+  assert.equal(result.freedBytes, 42)
+  assert.deepEqual(nativeDeleteCalls, [PRESENT])
   assert.equal(await exists(sessionDir), false)
   assert.equal((await service.listTrash()).items.length, 0)
+})
+
+test('purge leaves stop, cascading deletion, and registry cleanup to the official API', async (t) => {
+  const { home, sessionDir, workspace, registry, removed, stopped, nativeDeleteCalls, service } =
+    await fixture({ active: true, nativeDeleteIds: [PRESENT, DESCENDANT] })
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  const caches = join(home, 'storages', 'session_projcache', 'sessions')
+  await writeFile(join(caches, `${DESCENDANT}.json`), '{}')
+
+  const result = await service.delete({ ids: [PRESENT], mode: 'purge' })
+
+  assert.deepEqual(nativeDeleteCalls, [PRESENT])
+  // The plugin neither stops/polls nor touches the session directory itself.
+  assert.deepEqual(stopped, [])
+  assert.deepEqual(result.deleted, [PRESENT])
+  assert.deepEqual(result.skipped, [])
+  assert.equal(await exists(sessionDir), false)
+  assert.equal(registry.archivedSessionIds.includes(PRESENT), false)
+  assert.deepEqual(workspace.sessionIds, [])
+  // Every id reported by the official API loses its derived cache and is announced.
+  assert.deepEqual(removed, [PRESENT, DESCENDANT])
+  assert.equal(await exists(join(caches, `${PRESENT}.json`)), false)
+  assert.equal(await exists(join(caches, `${DESCENDANT}.json`)), false)
+})
+
+test('purge maps official deletion refusals and leaves the session intact', async (t) => {
+  const refusal = new Error('session release timed out')
+  refusal.name = 'WorkspaceSessionReleaseTimeoutError'
+  const { home, sessionDir, workspace, registry, removed, nativeDeleteCalls, service } =
+    await fixture({ nativeDeleteError: refusal })
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  const result = await service.delete({ ids: [PRESENT], mode: 'purge' })
+
+  assert.deepEqual(nativeDeleteCalls, [PRESENT])
+  assert.deepEqual(result.deleted, [])
+  assert.deepEqual(result.skipped, [{ id: PRESENT, reason: 'archive/busy' }])
+  assert.equal(result.freedBytes, 0)
+  assert.equal(await exists(sessionDir), true)
+  assert.deepEqual(workspace.sessionIds, [PRESENT])
+  assert.equal(registry.archivedSessionIds.includes(PRESENT), true)
+  assert.deepEqual(removed, [])
+})
+
+test('purge clears a stale archive reference when the official API reports unknown session', async (t) => {
+  const unknown = new Error('session not found')
+  unknown.name = 'WorkspaceUnknownSessionError'
+  const { home, sessionDir, workspace, registry, removed, service } = await fixture({
+    nativeDeleteError: unknown,
+  })
+  t.after(() => rm(home, { recursive: true, force: true }))
+  await rm(sessionDir, { recursive: true, force: true })
+
+  const result = await service.delete({ ids: [PRESENT], mode: 'purge' })
+
+  assert.deepEqual(result.deleted, [PRESENT])
+  assert.deepEqual(result.skipped, [])
+  assert.equal(result.freedBytes, 0)
+  assert.equal(registry.archivedSessionIds.includes(PRESENT), false)
+  assert.deepEqual(workspace.sessionIds, [])
+  assert.deepEqual(removed, [PRESENT])
 })
 
 test('delete stops in-flight work, then removes the session', async (t) => {

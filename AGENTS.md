@@ -73,14 +73,15 @@ docs/设计.md             设计与取舍的唯一出处
 4. **按里程碑提交**，不把一堆改动堆到最后。提交信息用 Conventional Commits
    （`feat:` / `fix:` / `chore:` / `docs:` / `refactor:` / `test:`），Husky 会跑 lint-staged
    和 commitlint。
-5. **写状态只走 DSH 注册表 API**（`unarchiveSession` / `detachSession` / `archiveSession` /
+5. **写状态只走 DSH 注册表 API**（`deleteSession` / `unarchiveSession` / `detachSession` / `archiveSession` /
    `attachSession`），绝不直接改 `workspace.json`。原因见设计稿 §5.3。
-6. **删文件前先动文件、后动状态**（设计稿 §6.2）：文件移动失败等于什么都没发生。
+6. **彻底删除只调 `workspaceRegistry.deleteSession()`**（设计稿 §6.3）：不要自行 `rm` 会话目录、`detach` 或
+   `unarchive`。回收站模式仍遵守「先移动文件、后写状态」（设计稿 §6.2）：文件移动失败等于什么都没发生。
 7. **「运行中」只认 `workspace/session-activity`。** 它聚合 turn、job、定时任务和子 Agent，是宿主
    唯一能证明「有活在跑」的信号。`ctx.sessions.get(id)` 只表示会话加载进了宿主进程内存——那是
    进程级注册表，看过的会话会一直留着，归档也不卸载，所以它既不代表用户还开着，也不代表在运行，
    **不得**用它判断运行中或阻止删除。删一个加载在内存里的会话时，先 `await ctx.parallel`
-   派发 `workspace/session-stop` 停掉残留活动（设计稿 §6.2 第 0 步）。
+   派发 `workspace/session-stop` 停掉残留活动（设计稿 §6.2 第 0 步）；彻底删除由官方 `deleteSession` 负责停止与释放。
 8. **不做插件配置。** 不引 `settings.json`、`getSettings/setSettings`、`cordis.patch.yml`
    的 `config`。安全边界用常量固定；每页条数/排序只是页面可见控件，不持久化。
 9. **UI primitives 保持 external。** `@deepseek-ai/dsh-client-ui-primitives` 从页面模块表取，
@@ -188,6 +189,9 @@ npm 类型包。`src/client/primitives.d.ts` 只声明实际用到的组件；�
 - `Workspace.path` 已移除。读取项目目录要用
   `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`。
   恢复回收站会话时先按 `meta.workspaceId` 查找原项目，找不到再按环境主目录匹配 `meta.cwd`。
+- 彻底删除只调用 `ctx.workspaceRegistry.deleteSession(id)`；它负责停止并释放会话、级联删除 subagent / side
+  子会话、等锁和清理注册表引用。插件只清理返回 id 对应的投影/摘要缓存并发出 `api-session/removed`；
+  只有 `WorkspaceUnknownSessionError` 才回退到仅清理失效归档引用。
 - Client 本地声明按 DSH 0.4 复核：`Modal` 的 `headless: true` 分支不传 `closeLabel`，
   `Toast.tone` 只接受 `'success'`（错误提示改用 `icon`），`Button` 没有 `text` 变体。
 

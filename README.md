@@ -56,14 +56,23 @@ DeepSeek Harness（DSH）只提供「归档」：它把会话 id 藏进 `~/.dsh/
 
 ### 删除到底做了什么
 
-一个会话被删除时，插件按固定顺序处理，任何一步失败都会留下可解释的状态：
+删除有两种模式。
+
+**放入回收站（默认，由插件事务完成）**：
 
 1. 有活动在跑就先派发并等待 `workspace/session-stop`，停掉 turn / job / 定时任务 / 子 Agent；
-2. 会话目录移入回收站（或彻底删除）；
+2. 会话目录移入回收站；
 3. 删除投影缓存 `storages/session_projcache/sessions/<id>.json`（派生数据，可重建）；
 4. 从所属 workspace 的成员列表里摘掉；
 5. 从 `archivedSessionIds` 里移除；
 6. 发出 `api-session/removed`，侧栏行立即消失。
+
+**彻底删除（调用 DSH 0.4 官方接口）**：
+
+1. 调用 `ctx.workspaceRegistry.deleteSession(id)`。停止并释放会话及 subagent / 侧边会话、等待写锁、删除持久化历史、清理 workspace 成员 / 归档 / pin / header 索引都由 DSH 自己完成；
+2. 官方接口返回实际删除的 id 列表（根会话在前）；
+3. 插件清理这些 id 的投影缓存与摘要缓存，并发出 `api-session/removed`；
+4. 如果官方接口报告会话已不存在，插件只清理失效的归档引用，不再删文件。
 
 停不下来的会话会被跳过并提示稍后重试；附件目录 `~/.dsh/attachments` 永不触碰（内容寻址、跨会话共享）。
 
@@ -92,9 +101,10 @@ dsh plugin --profile web add dsh-archive-desk
 
 - `workspace/session-stop` 按新契约发送 `{ sessionIds: [id] }`，由活动停止提供方释放会话的写句柄与活动 Agent；
 - 工作区目录改由 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取，不再使用已移除的 `Workspace.path`；恢复时优先按回收站中记录的 `workspaceId` 归位项目；
+- 彻底删除直接调用官方 `workspaceRegistry.deleteSession()`，插件不再自行删除会话目录或清理注册表引用；
 - Client 本地类型声明与 `Modal` 用法同步到 DSH 0.4 的 UI primitives。
 
-插件仍只通过 DSH 公开的 `workspaceRegistry`、`workspace/session-activity` 与 `workspace/session-stop` 接口工作；宿主缺少接口时，破坏性操作返回 `archive/unsupported`。DSH 0.3.x 及更早版本不在当前源码的兼容范围内。
+插件仍只通过 DSH 公开的 `workspaceRegistry`（含 `deleteSession`）、`workspace/session-activity` 与 `workspace/session-stop` 接口工作；宿主缺少接口时，破坏性操作返回 `archive/unsupported`。DSH 0.3.x 及更早版本不在当前源码的兼容范围内。
 
 ### 从旧版升级
 
@@ -144,12 +154,12 @@ dsh plugin --profile web add dsh-archive-desk
 
 插件是本地用户态工具：没有账号、没有网络请求、没有遥测。
 
-| 范围                   | 行为                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------ |
-| `~/.dsh/sessions/*`    | 读取标题 / 摘要 / 时间 / 体积；删除时把会话目录移入回收站或移除                |
-| `~/.dsh/storages/`     | 只通过 DSH 注册表 API 增删归档 id 与 workspace 成员，不直接改 `workspace.json` |
-| `~/.dsh/archive-desk/` | 写回收站、摘要缓存（`summaries.json`）与启动诊断（`last-boot.json`）           |
-| `~/.dsh/attachments`   | 不读写（内容寻址、跨会话共享）                                                 |
+| 范围                   | 行为                                                                                           |
+| ---------------------- | ---------------------------------------------------------------------------------------------- |
+| `~/.dsh/sessions/*`    | 读取标题 / 摘要 / 时间 / 体积；放入回收站时移动会话目录；彻底删除交给 DSH 官方 `deleteSession` |
+| `~/.dsh/storages/`     | 只通过 DSH 注册表 API 增删会话、归档 id 与 workspace 成员，不直接改 `workspace.json`           |
+| `~/.dsh/archive-desk/` | 写回收站、摘要缓存（`summaries.json`）与启动诊断（`last-boot.json`）                           |
+| `~/.dsh/attachments`   | 不读写（内容寻址、跨会话共享）                                                                 |
 
 破坏性操作一律要人工确认：删除默认进回收站，彻底删除必须主动切换并勾选「不可恢复」；Agent 工具只能删到回收站。
 
@@ -164,6 +174,7 @@ dsh plugin --profile web add dsh-archive-desk
 | 传输        | 自注册 HTTP 前缀路由 + WebServer `auth: 'required'`           | 准入由 WebServer 统一执行；宿主的 `connection.rpc.handle` 在组合 profile 里不可用（见 docs/设计.md §4.2） |
 | 状态        | `ctx.workspaceRegistry` 的公开 API                            | 直接改 `workspace.json` 会被宿主内存状态覆盖                                                              |
 | 活动判定    | `workspace/session-activity` 瀑布                             | 与 DSH 自己的归档准入一致，不会把「已加载」当成「运行中」                                                 |
+| 彻底删除    | `workspaceRegistry.deleteSession()`                           | 由 DSH 负责停止释放、子会话级联、写锁与持久化清理，插件只清派生缓存并更新界面                             |
 | 存储        | 文件系统（回收站两阶段写入 + 摘要缓存）                       | 会话本身就是目录，移动目录比复制快且原子                                                                  |
 | 测试        | `node:test`（零依赖）+ 宿主自己的 `assertSupportedJsonSchema` | 测试直接跑 TS，工具 schema 用宿主同一个校验函数把关                                                       |
 | 质量        | Prettier + ESLint + Commitlint + Husky/lint-staged            | 提交前自动格式化、检查、校验提交信息                                                                      |
@@ -242,16 +253,17 @@ gh release create vX.Y.Z --generate-notes --title vX.Y.Z
 如果运行在 DSH 0.3 上且打开面板提示「加载失败：内部错误」，说明 profile 里仍是 1.0.x，请按上文升级到 1.1.0。
 `last-boot.json` 里的 `registered` / `tool-registered` 只能说明 Host 已激活，不能代替版本确认。
 
-如果点击删除后提示「会话正在运行」，说明宿主仍报告该会话有 turn / job / 定时任务 / 子 Agent；
-等它结束再删即可，或者稍后重试——插件会先尝试停止这些工作。
+如果点击删除后提示该会话正忙，可能是放入回收站时活动两秒内未停下，或彻底删除时官方
+`deleteSession` 等待释放 / 写锁超时。稍后重试即可；彻底删除的等待上限由宿主的 `deleteReleaseTimeoutMs` 控制。
 
 ## 已知限制
 
 - 恢复后侧栏行要等下一次会话列表刷新才回来（面板里的列表立刻更新）。
-- 有活动在跑的会话，删除前会先停掉其工作；两秒内没停下来的会被跳过，稍后重试即可。
+- 放入回收站时，有活动在跑会先停掉其工作，两秒内没停下来的会被跳过；彻底删除由官方 `deleteSession` 负责停止与等待释放，超时则跳过，稍后重试即可。
 - 只处理已归档会话；未归档的请先归档。
 - 回收站是全局的（`~/.dsh/archive-desk`），不跟随项目。
 - 彻底删除仅限人工在面板操作，Agent 工具不提供。
+- 彻底删除的释放空间只统计根会话目录；随官方接口一并删除的子 Agent / 侧边会话目录不计入。
 - 失效引用只能移除引用，不保证能恢复文件。
 
 ## License

@@ -73,6 +73,9 @@ test('Host adapters stop a session with the DSH 0.4 sessionIds request', async (
     archivedSessionIds: [PRESENT],
     environments: { mainDirectory: () => 'D:\\Projects\\TestSpace' },
     list: () => [workspace],
+    async deleteSession(sessionId) {
+      return [sessionId]
+    },
     async unarchiveSession() {},
     async archiveSession() {},
   }

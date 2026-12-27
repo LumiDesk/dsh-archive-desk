@@ -14,8 +14,10 @@
  * Treating it as "still open" made archived conversations permanently
  * undeletable for no reason the user could act on.
  *
- * A loaded-but-idle session is deletable; the delete path stops any residual
- * activity first (§6.2 step 0) so nothing can write the log back afterwards.
+ * A loaded-but-idle session is deletable: trash deletion stops residual
+ * activity first (§6.2 step 0) so nothing can write the log back afterwards,
+ * while permanent deletion delegates that work to DSH's registry.deleteSession
+ * (§6.3).
  *
  * @see docs/设计.md §3.1 (states), §5.3 (state sources), §6 (transaction)
  */
@@ -206,6 +208,7 @@ export interface WorkspaceRegistryLike {
   readonly archivedSessionIds: readonly string[]
   readonly environments?: WorkspaceEnvironmentStoreLike
   list(): readonly WorkspaceLike[]
+  deleteSession(sessionId: string): Promise<readonly string[]>
   unarchiveSession(sessionId: string): Promise<void>
   archiveSession(sessionId: string): Promise<void>
 }
@@ -323,9 +326,30 @@ function workspaceDirectory(
   }
 }
 
+function errorNameOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const name = (error as { name?: unknown }).name
+  return typeof name === 'string' ? name : undefined
+}
+
+function isNamedError(error: unknown, name: string): boolean {
+  return errorNameOf(error) === name
+}
+
 function reasonOf(error: unknown): string {
   if (error instanceof ArchiveDeskError) return error.code
-  return 'archive/internal'
+  switch (errorNameOf(error)) {
+    case 'WorkspaceSessionDeleteUnsupportedError':
+    case 'WorkspaceSessionDeleteOriginError':
+      return 'archive/unsupported'
+    case 'WorkspaceSessionReleaseTimeoutError':
+    case 'SessionAlreadyOwnedError':
+      return 'archive/busy'
+    case 'WorkspaceUnknownSessionError':
+      return 'archive/not-found'
+    default:
+      return 'archive/internal'
+  }
 }
 
 function uniqueStrings(value: unknown): string[] {
@@ -480,11 +504,12 @@ export class ArchiveDeskService {
   /**
    * Delete archived sessions.
    *
-   * Order per item: validate → move or remove the directory → drop the
-   * projection cache → detach from its workspace → leave the archive set →
-   * announce the removal. Files move first so a failed state write leaves a
-   * dangling reference or a restorable bin entry, never a visible half-deleted
-   * session.
+   * Trash deletion uses the plugin's reversible transaction: stop activity,
+   * move the directory into the bin, then write registry state. Permanent
+   * deletion belongs to DSH 0.4's `workspaceRegistry.deleteSession()`, which
+   * stops and releases the whole deletion set, takes its write locks, removes
+   * persisted history and clears registry references. The plugin only drops
+   * derived caches and announces the removed ids afterwards.
    */
   async delete(request: DeleteRequest): Promise<DeleteResult> {
     this.requireRegistry()
@@ -507,8 +532,9 @@ export class ArchiveDeskService {
       // two requests arriving together must not both pass the guard.
       this.busy.add(id)
       try {
-        await this.assertIdle(id)
-        const outcome = await this.deleteOne(id, mode)
+        if (mode === 'trash') await this.assertIdle(id)
+        const outcome: { freedBytes: number; partial?: string } =
+          mode === 'purge' ? await this.purgeOne(id) : await this.trashOne(id)
         result.freedBytes += outcome.freedBytes
         if (outcome.partial !== undefined) {
           result.partial.push({ id, reason: outcome.partial })
@@ -909,10 +935,7 @@ export class ArchiveDeskService {
     }
   }
 
-  private async deleteOne(
-    id: string,
-    mode: 'trash' | 'purge',
-  ): Promise<{ freedBytes: number; partial?: string }> {
+  private async trashOne(id: string): Promise<{ freedBytes: number; partial?: string }> {
     const location = await locateSession(sessionsRoot(this.deps.home), id)
 
     // Nothing on disk: the reference is the only thing left to drop.
@@ -927,23 +950,19 @@ export class ArchiveDeskService {
     await this.assertIdle(id)
 
     const item = await this.describe(id, location, this.workspaces())
-    if (mode === 'trash') {
-      await this.trash().create({
-        sessionDir: location.sessionDir,
-        sessionId: id,
-        title: item.title,
-        snippet: item.snippet,
-        cwd: item.cwd,
-        workspaceId: item.workspaceId,
-        workspaceTitle: item.workspaceTitle,
-        sizeBytes: item.sizeBytes,
-        detachedFromWorkspace: true,
-        wasArchived: true,
-        now: this.deps.now?.(),
-      })
-    } else {
-      await rm(location.sessionDir, { recursive: true, force: true })
-    }
+    await this.trash().create({
+      sessionDir: location.sessionDir,
+      sessionId: id,
+      title: item.title,
+      snippet: item.snippet,
+      cwd: item.cwd,
+      workspaceId: item.workspaceId,
+      workspaceTitle: item.workspaceTitle,
+      sizeBytes: item.sizeBytes,
+      detachedFromWorkspace: true,
+      wasArchived: true,
+      now: this.deps.now?.(),
+    })
 
     await this.dropProjectionCache(id)
     this.summaryCache.delete(id)
@@ -954,6 +973,50 @@ export class ArchiveDeskService {
       return { freedBytes: item.sizeBytes, partial: reasonOf(error) }
     }
     return { freedBytes: item.sizeBytes }
+  }
+
+  /**
+   * Permanently delete a session through DSH's registry.
+   *
+   * The official API owns stopping and releasing the session (and its managed
+   * descendants), locking, removing persisted history and clearing registry
+   * references. We only measure the root beforehand for display, then clear
+   * derived caches and announce every id it reports.
+   */
+  private async purgeOne(id: string): Promise<{ freedBytes: number }> {
+    const registry = this.requireRegistry()
+    if (typeof registry.deleteSession !== 'function') {
+      throw new ArchiveDeskError(
+        'archive/unsupported',
+        'workspaceRegistry.deleteSession is unavailable; permanent deletion is disabled',
+      )
+    }
+
+    const location = await locateSession(sessionsRoot(this.deps.home), id)
+    let freedBytes = 0
+    if (location !== undefined) {
+      const measurement = await measureDirectory(location.sessionDir)
+      if (measurement.exists) freedBytes = measurement.sizeBytes
+    }
+
+    let deletedIds: readonly string[]
+    try {
+      deletedIds = await registry.deleteSession(id)
+    } catch (error) {
+      if (isNamedError(error, 'WorkspaceUnknownSessionError')) {
+        this.summaryCache.delete(id)
+        await this.forget(id)
+        return { freedBytes: 0 }
+      }
+      throw error
+    }
+
+    for (const deletedId of deletedIds.length === 0 ? [id] : deletedIds) {
+      await this.dropProjectionCache(deletedId)
+      this.summaryCache.delete(deletedId)
+      this.deps.emitRemoved?.(deletedId)
+    }
+    return { freedBytes }
   }
 
   /** Remove every reference the Harness keeps for a deleted session. */

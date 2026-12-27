@@ -66,6 +66,10 @@ function makeRegistry(
       },
     },
     list: () => workspaces,
+    async deleteSession(sessionId) {
+      set.delete(sessionId)
+      return [sessionId]
+    },
     async unarchiveSession(sessionId) {
       set.delete(sessionId)
     },
