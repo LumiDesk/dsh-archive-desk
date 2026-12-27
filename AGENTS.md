@@ -13,7 +13,7 @@ DSH UI primitives 构建，回收站支持分页/批量/损坏条目，并支持
 
 设计与取舍**只有一个出处**：[docs/设计.md](docs/设计.md)。改行为之前先改它。
 
-当前目标宿主是 DSH 0.3.x（`package.json` 的 `engines.dsh: ^0.3.0-rc.3`）；Client 运行在 React 19.3 上。
+当前目标宿主是 DSH 0.4.x（`package.json` 的 `engines.dsh: ^0.4.0-rc.1`）；Client 运行在 React 19.3 上。
 
 ## 2. 技术与命令
 
@@ -104,8 +104,9 @@ docs/设计.md             设计与取舍的唯一出处
    ```powershell
    dsh plugin --profile desktop add <仓库绝对路径>
    ```
-   安装后核对 profile 下 `node_modules/dsh-archive-desk/package.json` 的 `version`：旧锁文件可能让不带版本的
-   `add` 仍装到 1.0.1（在 DSH 0.3 上会报 `archive/internal`），必要时显式写 `dsh-archive-desk@<版本>`。
+   安装后核对 profile 下 `node_modules/dsh-archive-desk/package.json` 的 `version` 与 `engines.dsh`：旧锁文件可能让
+   不带版本的 `add` 仍解析到只支持 DSH 0.3 的 1.1.0（在 DSH 0.4 上会被 `incompatible-version` 拒绝），
+   必要时显式写 `dsh-archive-desk@<版本>`，并确认真实加载的版本支持当前宿主。
 4. **重启 DSH** 加载 Host 侧改动；纯 Client 改动通常刷新页面即可。
 5. **用户验收**。通过后由用户自己执行 `pnpm release ...` 发布；Agent 不代为发布。
 6. **发布后切回 npm 版**：先移除 link 开发版，再安装
@@ -168,7 +169,7 @@ const { session, events } = await ctx.sessionQuery.readSession(id) // header 在
 `@deepseek-ai/dsh-client-ui-primitives` 是页面自带的平台模块，没有给第三方插件用的
 npm 类型包。`src/client/primitives.d.ts` 只声明实际用到的组件；新增组件时同步补声明，
 不要退化成 `any`。它必须同时出现在 `scripts/build-client.mjs` 的 `external` 和
-`package.json` 的 `dsh.client.external` 里。DSH 0.3 的 Client 运行在 React 19 上；开发类型与
+`package.json` 的 `dsh.client.external` 里。DSH 0.4 的 Client 运行在 React 19.3 上；开发类型与
 `react` / `react-dom` 依赖保持 `^19.3.1` / `~19.3`，构建时继续把 React 保持 external。
 
 ### 6.6 状态语义
@@ -179,6 +180,16 @@ npm 类型包。`src/client/primitives.d.ts` 只声明实际用到的组件；�
 
 状态只由活动瀑布决定；「加载在内存」是进程级注册表，不是用户可见状态，不参与判定。删除预检
 和列表状态必须用同一个判定，不要在 Client 里另写一套。
+
+### 6.7 DSH 0.4 接口
+
+- `workspace/session-stop` 的请求体是 `{ sessionIds: readonly string[] }`，不再接收单数 `sessionId`；
+  `workspace/session-activity` 仍使用 `{ sessionId }`。两者不要混用。
+- `Workspace.path` 已移除。读取项目目录要用
+  `ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`。
+  恢复回收站会话时先按 `meta.workspaceId` 查找原项目，找不到再按环境主目录匹配 `meta.cwd`。
+- Client 本地声明按 DSH 0.4 复核：`Modal` 的 `headless: true` 分支不传 `closeLabel`，
+  `Toast.tone` 只接受 `'success'`（错误提示改用 `icon`），`Button` 没有 `text` 变体。
 
 ## 7. 边界
 

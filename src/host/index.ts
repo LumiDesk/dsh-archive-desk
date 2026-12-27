@@ -205,7 +205,9 @@ async function stopSessionActivity(ctx: Context, id: string): Promise<void> {
     // for them, so a slow cancellation could race the first idle poll.
     await (ctx as unknown as { parallel(event: string, payload: unknown): Promise<void> }).parallel(
       'workspace/session-stop',
-      { sessionId: id },
+      // DSH 0.4 changed the stop request from one sessionId to a list of ids;
+      // providers now also release the live Agent and its write handle.
+      { sessionIds: [id] },
     )
   } catch {
     // A Host without the stop seam still lets the activity poll decide.

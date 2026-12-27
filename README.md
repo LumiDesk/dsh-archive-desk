@@ -88,24 +88,25 @@ dsh plugin --profile web add dsh-archive-desk
 
 插件已收录在 [dsh-plugin.org 插件市场](https://dsh-plugin.org/plugins/lumidesk/dsh-archive-desk)，条目里的安装命令与上面一致。
 
-1.1.0 起面向 DSH `^0.3.0-rc.3`（写入了 `engines.dsh`，安装与激活时由 DSH 校验）；DSH 0.2.2-rc.2 起已移除本插件原先使用的 HTTP 准入 API，因此不再兼容旧宿主。插件依赖 DSH 的 `workspaceRegistry` 与 `workspace/session-activity` 接口；宿主缺少这些接口时，破坏性操作会返回 `archive/unsupported`。
+当前源码面向 DSH `^0.4.0-rc.1`（写入 `engines.dsh`，安装与激活时由 DSH 按运行版本校验）。DSH 0.4 的适配包括：
 
-### 从 1.0.x 升级
+- `workspace/session-stop` 按新契约发送 `{ sessionIds: [id] }`，由活动停止提供方释放会话的写句柄与活动 Agent；
+- 工作区目录改由 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取，不再使用已移除的 `Workspace.path`；恢复时优先按回收站中记录的 `workspaceId` 归位项目；
+- Client 本地类型声明与 `Modal` 用法同步到 DSH 0.4 的 UI primitives。
 
-1.0.x 在 DSH 0.3 上打开面板会报 `archive/internal`。如果 profile 的依赖声明或锁文件仍指向 1.0.1，不带版本的
-`add` 可能继续解析到旧版；请显式指定版本（桌面端）：
+插件仍只通过 DSH 公开的 `workspaceRegistry`、`workspace/session-activity` 与 `workspace/session-stop` 接口工作；宿主缺少接口时，破坏性操作返回 `archive/unsupported`。DSH 0.3.x 及更早版本不在当前源码的兼容范围内。
 
-```powershell
-dsh plugin --profile desktop add dsh-archive-desk@1.1.0
-```
+### 从旧版升级
 
-安装后确认 profile 里实际安装的版本是 `1.1.0`，再**完全退出并重启 DSH**：
+`1.1.0` 及更早版本只声明兼容 DSH `^0.3.0-rc.3`。升级到 DSH 0.4 后，它们会被标记为 `incompatible-version` 并跳过，必须安装包含本次 0.4 适配的新版本。安装后确认 profile 中实际加载的版本（桌面端）：
 
 ```powershell
 (Get-Content "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-archive-desk\package.json" -Raw | ConvertFrom-Json).version
 ```
 
-web profile 把命令里的 `desktop` 换成 `web`。
+然后**完全退出并重启 DSH**。web profile 把路径里的 `desktop` 换成 `web`。
+
+如果仍在使用 DSH 0.3，历史版本 `1.1.0` 修复了 1.0.x 打开面板报 `archive/internal` 的问题；旧锁文件可能让不带版本的 `add` 继续解析到 1.0.1，请显式安装 `dsh-archive-desk@1.1.0`。
 
 ## 使用
 
@@ -232,11 +233,13 @@ gh release create vX.Y.Z --generate-notes --title vX.Y.Z
 `injected` → `registered` → `tool-registered`，以及每一步可见的 Host 服务；失败会留下
 `bind-error` / `tool-error` 和错误文本。
 
-### 面板提示「加载失败：内部错误」
+### 插件未加载或面板不出现
 
-DSH 0.3 需要实际安装 1.1.0 或更高版本；1.0.x 会在每个 `/archive-desk/*` 请求上触发
-`archive/internal`。按上文「从 1.0.x 升级」核对 profile 中
-`node_modules/dsh-archive-desk/package.json` 的 `version` 并重启 DSH。
+先确认插件版本与 DSH 版本匹配：本仓库当前源码要求 DSH `^0.4.0-rc.1`；`1.1.0` 及更早版本只支持 DSH 0.3，
+在 0.4 上会被 `engines.dsh` 拒绝而跳过。核对 profile 中
+`node_modules/dsh-archive-desk/package.json` 的 `version` 与 `engines.dsh`，再完全重启 DSH。
+
+如果运行在 DSH 0.3 上且打开面板提示「加载失败：内部错误」，说明 profile 里仍是 1.0.x，请按上文升级到 1.1.0。
 `last-boot.json` 里的 `registered` / `tool-registered` 只能说明 Host 已激活，不能代替版本确认。
 
 如果点击删除后提示「会话正在运行」，说明宿主仍报告该会话有 turn / job / 定时任务 / 子 Agent；

@@ -10,6 +10,7 @@ import {
   titleFromEvents,
   type SessionEventLike,
   type WorkspaceLike,
+  type WorkspaceRegistryLike,
 } from '../src/host/service.ts'
 
 const PRESENT = 'session-11111111-1111-4111-8111-111111111111'
@@ -50,16 +51,19 @@ test('snippet takes the first user-authored text only', () => {
 function makeRegistry(
   archived: string[],
   workspaces: WorkspaceLike[] = [],
-): {
-  archivedSessionIds: string[]
-  list(): WorkspaceLike[]
-  unarchiveSession(sessionId: string): Promise<void>
-  archiveSession(sessionId: string): Promise<void>
-} {
+  directories: Record<string, string> = {},
+): WorkspaceRegistryLike {
   const set = new Set(archived)
   return {
     get archivedSessionIds() {
       return [...set]
+    },
+    environments: {
+      mainDirectory(environmentId) {
+        const directory = directories[environmentId]
+        if (directory === undefined) throw new Error(`unknown environment: ${environmentId}`)
+        return directory
+      },
     },
     list: () => workspaces,
     async unarchiveSession(sessionId) {
@@ -79,7 +83,15 @@ async function fixture() {
 
   const registry = makeRegistry(
     [PRESENT, MISSING],
-    [{ id: 'ws-1', title: 'TestSpace', path: 'D:\\Projects\\TestSpace', sessionIds: [PRESENT] }],
+    [
+      {
+        id: 'ws-1',
+        title: 'TestSpace',
+        defaultEnvironmentId: 'env-1',
+        sessionIds: [PRESENT],
+      },
+    ],
+    { 'env-1': 'D:\\Projects\\TestSpace' },
   )
   const service = new ArchiveDeskService({
     home,

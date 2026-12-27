@@ -75,14 +75,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
   }
 
   return (
-    <Modal
-      open
-      title={title}
-      closeLabel={t('action.close')}
-      onClose={close}
-      headless
-      className="adk-dialog"
-    >
+    <Modal open title={title} onClose={close} headless className="adk-dialog">
       <div className="adk-dialog-header">
         {isPurge && (
           <span className="adk-dialog-icon" aria-hidden="true">

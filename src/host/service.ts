@@ -189,15 +189,22 @@ export interface SessionQueryLike {
 export interface WorkspaceLike {
   id?: string
   title?: string
-  path?: string
+  /** DSH 0.4 moved the directory off Workspace into its default environment. */
+  defaultEnvironmentId?: string
   sessionIds?: readonly string[]
   detachSession?(sessionId: string): Promise<void>
   attachSession?(sessionId: string): Promise<void>
 }
 
+/** The environment store exposed by `ctx.workspaceRegistry` in DSH 0.4. */
+export interface WorkspaceEnvironmentStoreLike {
+  mainDirectory(environmentId: string): string
+}
+
 /** `ctx.workspaceRegistry` as this service uses it. */
 export interface WorkspaceRegistryLike {
   readonly archivedSessionIds: readonly string[]
+  readonly environments?: WorkspaceEnvironmentStoreLike
   list(): readonly WorkspaceLike[]
   unarchiveSession(sessionId: string): Promise<void>
   archiveSession(sessionId: string): Promise<void>
@@ -298,6 +305,22 @@ function samePath(left: string | undefined, right: string | undefined): boolean 
   if (left === undefined || right === undefined) return false
   const normalize = (value: string): string => value.replace(/[\\/]+$/, '').toLowerCase()
   return normalize(left) === normalize(right)
+}
+
+/**
+ * Read a workspace's default directory through the DSH 0.4 environment store.
+ * Returns `undefined` when a partial Host implementation does not expose it.
+ */
+function workspaceDirectory(
+  registry: WorkspaceRegistryLike | undefined,
+  workspace: WorkspaceLike,
+): string | undefined {
+  if (workspace.defaultEnvironmentId === undefined) return undefined
+  try {
+    return registry?.environments?.mainDirectory(workspace.defaultEnvironmentId)
+  } catch {
+    return undefined
+  }
 }
 
 function reasonOf(error: unknown): string {
@@ -514,7 +537,17 @@ export class ArchiveDeskService {
       let attached: WorkspaceLike | undefined
       try {
         meta = await this.trash().restore(trashId)
-        const workspace = this.workspaces().find((candidate) => samePath(candidate.path, meta?.cwd))
+        const workspaces = this.workspaces()
+        // DSH 0.4 keeps session membership by workspace id, not by directory.
+        // Prefer that recorded owner, then fall back to the workspace whose
+        // default environment still starts in the session's original cwd.
+        const workspace =
+          workspaces.find(
+            (candidate) => meta?.workspaceId !== undefined && candidate.id === meta.workspaceId,
+          ) ??
+          workspaces.find((candidate) =>
+            samePath(workspaceDirectory(this.deps.registry, candidate), meta?.cwd),
+          )
         if (workspace !== undefined) {
           try {
             await workspace.attachSession?.(meta.sessionId)

@@ -2,45 +2,55 @@
  * The subset of DSH's page-level UI primitives this plugin uses.
  *
  * The module is provided by the page's module table (an `immediately` dynamic
- * Client package in DSH 0.3; the browser keeps resolving the package-root
+ * Client package in DSH 0.4; the browser keeps resolving the package-root
  * specifier). It has no installable type package for third-party plugins, so
  * this local declaration is the contract. Keep it in sync with the components
  * actually used in `src/client` and with DSH's React 19 client runtime.
  */
 declare module '@deepseek-ai/dsh-client-ui-primitives' {
-  import type { ButtonHTMLAttributes, ComponentType, InputHTMLAttributes, ReactNode } from 'react'
+  import type {
+    ButtonHTMLAttributes,
+    ComponentType,
+    InputHTMLAttributes,
+    ReactElement,
+    ReactNode,
+  } from 'react'
 
   export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-    variant?: 'primary' | 'outline' | 'ghost' | 'text'
+    variant?: 'primary' | 'ghost' | 'outline' | 'toolbar'
     size?: 'sm' | 'md'
     icon?: ReactNode
   }
 
   export const Button: ComponentType<ButtonProps>
 
-  export interface ModalProps {
+  interface ModalBaseProps {
     open: boolean
-    title?: ReactNode
-    description?: ReactNode
-    closeLabel?: string
-    onClose?: () => void
+    title: string
+    onClose: () => void
+    tone?: 'warning'
+    description?: string
     footer?: ReactNode
     className?: string
     contentClassName?: string
-    headless?: boolean
+    shortcutModal?: string
     backdropBlur?: boolean
     children?: ReactNode
   }
 
+  export type ModalProps = ModalBaseProps &
+    ({ headless: true; closeLabel?: never } | { headless?: false; closeLabel: string })
+
   export const Modal: ComponentType<ModalProps>
 
   export interface ToastProps {
-    text: ReactNode
+    text: string
     icon?: ReactNode
-    tone?: 'success' | 'error' | 'info'
+    tone?: 'success'
     anchor?: HTMLElement | null
     holdMs?: number
-    onDone?: () => void
+    actions?: readonly { label: string; prefix?: string; onClick: () => void }[]
+    onDone: () => void
   }
 
   export const Toast: ComponentType<ToastProps>
@@ -52,12 +62,14 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export const Input: ComponentType<InputProps>
 
   export interface CheckboxProps {
-    checked?: boolean
+    checked: boolean
     disabled?: boolean
-    label?: ReactNode
-    title?: string
+    label: string
+    title?: string | undefined
     className?: string
-    onChange?: (checked: boolean) => void
+    onChange: (checked: boolean) => void
+    modalAutofocus?: boolean
+    indeterminate?: boolean
   }
 
   export const Checkbox: ComponentType<CheckboxProps>
@@ -65,43 +77,51 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export interface SegmentedTabItem {
     value: string
     label: ReactNode
-    id?: string
-    panelId?: string
+    id: string
+    panelId: string
   }
 
   export interface SegmentedTabsProps {
     value: string
-    items: SegmentedTabItem[]
-    label?: string
-    className?: string
+    items: readonly [SegmentedTabItem, ...SegmentedTabItem[]]
+    label: string
+    className?: string | undefined
+    size?: 'sm' | 'md' | undefined
     onChange: (value: string) => void
   }
 
   export const SegmentedTabs: ComponentType<SegmentedTabsProps>
 
   export interface TagProps {
-    tone?: 'outline' | 'neutral' | 'info' | 'danger'
-    className?: string
+    tone?: 'outline' | 'solid' | 'neutral' | 'quiet' | 'success' | 'info' | 'warning' | 'danger'
+    className?: string | undefined
     children?: ReactNode
   }
 
   export const Tag: ComponentType<TagProps>
 
   export interface StateDotProps {
-    state?: 'ongoing' | 'done' | 'idle' | 'warning' | 'error'
-    className?: string
+    state: 'done' | 'warning' | 'ongoing' | 'error' | 'idle'
+    size?: number | undefined
+    className?: string | undefined
+    appearance?: 'dot' | 'step'
   }
 
   export const StateDot: ComponentType<StateDotProps>
 
   export interface TooltipProps {
-    label: ReactNode
-    children: ReactNode
+    label: string | (() => string)
+    children: ReactElement
     side?: 'top' | 'bottom' | 'left' | 'right'
-    align?: 'start' | 'center' | 'end'
+    align?: 'center' | 'end'
     delayMs?: number
+    focusDelayMs?: number
+    gap?: number
+    disabled?: boolean
     portal?: boolean
-    className?: string
+    maxWidth?: number
+    openOnClick?: boolean
+    onlyWhenClipped?: boolean
   }
 
   export const Tooltip: ComponentType<TooltipProps>

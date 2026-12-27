@@ -23,7 +23,8 @@ async function exists(path: string): Promise<boolean> {
 interface FakeWorkspace {
   id: string
   title: string
-  path: string
+  defaultEnvironmentId: string
+  directory: string
   sessionIds: string[]
   detachSession(sessionId: string): Promise<void>
   attachSession(sessionId: string): Promise<void>
@@ -31,15 +32,25 @@ interface FakeWorkspace {
 
 function makeRegistry(
   archived: string[],
-  workspace: FakeWorkspace,
+  workspaces: FakeWorkspace[],
   failArchive = false,
 ): WorkspaceRegistryLike {
   const set = new Set(archived)
+  const directories = new Map(
+    workspaces.map((workspace) => [workspace.defaultEnvironmentId, workspace.directory]),
+  )
   return {
     get archivedSessionIds() {
       return [...set]
     },
-    list: () => [workspace],
+    environments: {
+      mainDirectory(environmentId) {
+        const directory = directories.get(environmentId)
+        if (directory === undefined) throw new Error(`unknown environment: ${environmentId}`)
+        return directory
+      },
+    },
+    list: () => workspaces,
     async unarchiveSession(sessionId) {
       set.delete(sessionId)
     },
@@ -60,6 +71,8 @@ async function fixture(
     wait?: (ms: number) => Promise<void>
     failArchive?: boolean
     settleTimeoutMs?: number
+    /** Put another workspace with the same main directory before the target one. */
+    leadingWorkspace?: boolean
   } = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), 'archive-desk-tx-'))
@@ -74,7 +87,8 @@ async function fixture(
   const workspace: FakeWorkspace = {
     id: 'ws-1',
     title: 'TestSpace',
-    path: 'D:\\Projects\\TestSpace',
+    defaultEnvironmentId: 'env-1',
+    directory: 'D:\\Projects\\TestSpace',
     sessionIds: [PRESENT],
     async detachSession(sessionId) {
       this.sessionIds = this.sessionIds.filter((id) => id !== sessionId)
@@ -84,7 +98,24 @@ async function fixture(
     },
   }
 
-  const registry = makeRegistry([PRESENT, ABSENT], workspace, options.failArchive === true)
+  const workspaces: FakeWorkspace[] = [workspace]
+  if (options.leadingWorkspace === true) {
+    workspaces.unshift({
+      id: 'ws-0',
+      title: 'SharedSpace',
+      defaultEnvironmentId: 'env-0',
+      directory: 'D:\\Projects\\TestSpace',
+      sessionIds: [],
+      async detachSession(sessionId) {
+        this.sessionIds = this.sessionIds.filter((id) => id !== sessionId)
+      },
+      async attachSession(sessionId) {
+        if (!this.sessionIds.includes(sessionId)) this.sessionIds.unshift(sessionId)
+      },
+    })
+  }
+
+  const registry = makeRegistry([PRESENT, ABSENT], workspaces, options.failArchive === true)
   const removed: string[] = []
   const stopped: string[] = []
   const service = new ArchiveDeskService({
@@ -261,6 +292,41 @@ test('restore puts the session back and re-archives it', async (t) => {
   assert.equal(registry.archivedSessionIds.includes(PRESENT), true)
   assert.deepEqual(workspace.sessionIds, [PRESENT])
   assert.equal((await service.listTrash()).items.length, 0)
+})
+
+test('restore prefers the recorded workspace id over a shared main directory', async (t) => {
+  const { home, registry, service } = await fixture({ leadingWorkspace: true })
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  await service.delete({ ids: [PRESENT], mode: 'trash' })
+  const [entry] = (await service.listTrash()).items
+  assert.ok(entry)
+
+  const result = await service.restore({ trashIds: [entry.trashId] })
+
+  assert.deepEqual(result.restored, [entry.trashId])
+  const restored = registry.list().find((workspace) => workspace.id === 'ws-1')
+  const other = registry.list().find((workspace) => workspace.id === 'ws-0')
+  assert.deepEqual(restored?.sessionIds, [PRESENT])
+  assert.deepEqual(other?.sessionIds, [])
+})
+
+test('restore falls back to the default environment directory when the workspace id is gone', async (t) => {
+  const { home, workspace, registry, service } = await fixture()
+  t.after(() => rm(home, { recursive: true, force: true }))
+
+  await service.delete({ ids: [PRESENT], mode: 'trash' })
+  const [entry] = (await service.listTrash()).items
+  assert.ok(entry)
+
+  // The recorded owner was removed and recreated with the same directory but
+  // a new id. DSH 0.4 exposes that directory through the environment store.
+  workspace.id = 'ws-recreated'
+  const result = await service.restore({ trashIds: [entry.trashId] })
+
+  assert.deepEqual(result.restored, [entry.trashId])
+  assert.deepEqual(workspace.sessionIds, [PRESENT])
+  assert.equal(registry.archivedSessionIds.includes(PRESENT), true)
 })
 
 test('a failed re-archive rolls the payload back into the bin', async (t) => {
